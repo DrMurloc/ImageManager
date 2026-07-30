@@ -100,7 +100,7 @@ public sealed class ChapterSeedImporter : IChapterSeedImporter
             if (chapters == 0) continue;
 
             var message = $"Seed: {snapshot.Name}\n\n{chapters} chapter{(chapters == 1 ? "" : "s")} from an archived draft.\n";
-            if (await _git.CommitAsync(new RepoCommit(message, files, Array.Empty<string>()), ct) is not null)
+            if (await _git.CommitAsync(new RepoCommit(message, files, Array.Empty<string>()), ct: ct) is not null)
                 commits++;
         }
 

@@ -110,9 +110,12 @@ public sealed class FakeGitPublisher : IGitPublisher
         => Task.FromResult((IReadOnlyDictionary<string, string>)Files.ToDictionary(
             f => f.Key, f => ImageManager.Domain.GitBlobSha.Of(f.Value), StringComparer.Ordinal));
 
-    public Task<string?> CommitAsync(RepoCommit commit, CancellationToken ct = default)
+    public readonly List<string?> Parents = new();
+
+    public Task<string?> CommitAsync(RepoCommit commit, string? parentCommitSha = null, CancellationToken ct = default)
     {
         Commits.Add(commit);
+        Parents.Add(parentCommitSha);
 
         // Moves carry content across unchanged, exactly as reusing the source blob would.
         foreach (var move in commit.Moves ?? Array.Empty<RepoMove>())

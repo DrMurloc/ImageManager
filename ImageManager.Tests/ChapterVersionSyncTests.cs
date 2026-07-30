@@ -543,4 +543,19 @@ public class ChapterVersionSyncTests
 
         Assert.Contains("was Perfect, moved in the preceding commit", _git.Commits[1].Message);
     }
+
+    // A ref read can be served stale for a moment after a write, so the content commit must be
+    // parented on the sha the rename commit returned rather than looking the branch up again.
+    [Fact]
+    public async Task TheContentCommitIsParentedOnTheRenameCommit()
+    {
+        GiveRenamedAway("Perfect", LongProse(1, 200));
+        GiveDrive("file-1", "Chapter 11 - Endgame.docx", 1, LongProse(1, 100));
+
+        var result = await _sync.ApplyAsync(await Plan());
+
+        Assert.Equal(2, _git.Parents.Count);
+        Assert.Null(_git.Parents[0]);
+        Assert.Equal(result.RenameCommitSha, _git.Parents[1]);
+    }
 }

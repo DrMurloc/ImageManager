@@ -36,7 +36,11 @@ public interface IGitPublisher
     // reported as new.
     Task<IReadOnlyDictionary<string, string>> ListAsync(CancellationToken ct = default);
 
-    // Commits every file and deletion together. Returns the new commit sha, or null when the
+    // Commits every file, deletion and move together. Returns the new commit sha, or null when the
     // resulting tree would be identical to what is already there.
-    Task<string?> CommitAsync(RepoCommit commit, CancellationToken ct = default);
+    //
+    // parentCommitSha pins what the commit is built on instead of reading the branch. A ref read can
+    // be served from a stale cache for a moment after a write, so a second commit that looked the
+    // branch up again would parent itself on the state before the first one and fail to fast-forward.
+    Task<string?> CommitAsync(RepoCommit commit, string? parentCommitSha = null, CancellationToken ct = default);
 }

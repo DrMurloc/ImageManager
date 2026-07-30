@@ -380,12 +380,12 @@ public sealed class ChapterVersionSync : IChapterVersionSync
 
             renameSha = await _git.CommitAsync(new RepoCommit(
                 ChapterCommitMessage.ForRenames(approved.Where(c => c.RenamedFrom is not null).ToList()),
-                Array.Empty<RepoFile>(), Array.Empty<string>(), moves), ct);
+                Array.Empty<RepoFile>(), Array.Empty<string>(), moves), ct: ct);
         }
 
         // Commit first: a failure here leaves the index untouched rather than describing a state
         // the repository never reached.
-        var sha = await _git.CommitAsync(commit, ct);
+        var sha = await _git.CommitAsync(commit, renameSha, ct);
 
         var reindexed = 0;
         var removed = 0;

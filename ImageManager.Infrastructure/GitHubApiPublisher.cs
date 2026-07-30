@@ -64,12 +64,16 @@ public sealed class GitHubApiPublisher : IGitPublisher
         return await TreeAsync(client, head.TreeSha, ct);
     }
 
-    public async Task<string?> CommitAsync(RepoCommit commit, CancellationToken ct = default)
+    public async Task<string?> CommitAsync(RepoCommit commit, string? parentCommitSha = null, CancellationToken ct = default)
     {
         EnsureConfigured();
         using var client = Client();
 
-        var head = await HeadAsync(client, ct);
+        // A caller that already knows the parent skips the ref read entirely, which is the only part
+        // of this sequence that can come back stale.
+        var head = parentCommitSha is null
+            ? await HeadAsync(client, ct)
+            : await CommitHeadAsync(client, parentCommitSha, ct);
 
         var entries = new List<TreeEntry>();
         foreach (var file in commit.Files)
@@ -123,6 +127,13 @@ public sealed class GitHubApiPublisher : IGitPublisher
         var commitSha = reference.RootElement.GetProperty("object").GetProperty("sha").GetString()!;
 
         using var commit = await GetJsonAsync(client, $"{Repo}/git/commits/{commitSha}", "read head commit", ct);
+        return new Head(commitSha, commit.RootElement.GetProperty("tree").GetProperty("sha").GetString()!);
+    }
+
+    // Commit objects are immutable, so reading one is always consistent.
+    private async Task<Head> CommitHeadAsync(HttpClient client, string commitSha, CancellationToken ct)
+    {
+        using var commit = await GetJsonAsync(client, $"{Repo}/git/commits/{commitSha}", "read commit", ct);
         return new Head(commitSha, commit.RootElement.GetProperty("tree").GetProperty("sha").GetString()!);
     }
 
