@@ -319,7 +319,15 @@ public class ChapterVersionSyncTests
         _git.Files["Connected/WordDocs/Perfect.docx"] = "binary";
         GiveDrive("file-1", "Chapter 1 - Opening.docx", 1, "Opening prose.\n");
 
-        await _sync.ApplyAsync(await Plan());
+        // A lone addition beside a lone removal gets a suggested pairing. This test is about the
+        // unpaired case, so the suggestion is declined the way the review step would.
+        var plan = await Plan();
+        var opening = plan.Chapters.Single(c => c.Title == "Opening");
+        Assert.True(opening.RenameAutoSuggested);
+        opening.RenamedFrom!.PairedAway = false;
+        opening.RenamedFrom = null;
+
+        await _sync.ApplyAsync(plan);
 
         var commit = Assert.Single(_git.Commits);
         Assert.Contains("Connected/Chapters/Perfect.md", commit.Deletions);
@@ -426,5 +434,113 @@ public class ChapterVersionSyncTests
 
         Assert.Null(result.CommitSha);
         Assert.Empty(_git.Commits);
+    }
+
+    // --- manual rename pairing ---
+
+    // Sets up a repository holding an old chapter that Drive has replaced under a new title.
+    private void GiveRenamedAway(string oldTitle, string oldProse)
+    {
+        _git.Files[$"Connected/Chapters/{oldTitle}.md"] = oldProse;
+        _git.Files[$"Connected/WordDocs/{oldTitle}.docx"] = "binary";
+    }
+
+    [Fact]
+    public async Task ALoneAdditionFacingALoneRemoval_IsPairedAutomatically()
+    {
+        GiveRenamedAway("Perfect", LongProse(1, 200));
+        GiveDrive("file-1", "Chapter 11 - Endgame.docx", 1, LongProse(1, 200));
+
+        var plan = await Plan();
+        var endgame = plan.Chapters.Single(c => c.Title == "Endgame");
+
+        Assert.Equal("Perfect", endgame.RenamedFrom?.Title);
+        Assert.Equal(ChapterSyncAction.Renamed, endgame.Effective);
+        Assert.True(plan.Chapters.Single(c => c.Title == "Perfect").PairedAway);
+    }
+
+    [Fact]
+    public async Task CandidatesAreRankedByProseOverlap()
+    {
+        GiveRenamedAway("Unrelated", LongProse(9000, 200));
+        GiveRenamedAway("Perfect", LongProse(1, 200));
+        GiveDrive("file-1", "Chapter 11 - Endgame.docx", 1, LongProse(1, 200));
+
+        var plan = await Plan();
+        var candidates = plan.Chapters.Single(c => c.Title == "Endgame").RenameCandidates;
+
+        Assert.Equal("Perfect", candidates.First().Title);
+        Assert.True(candidates.First().Similarity > candidates.Last().Similarity);
+    }
+
+    [Fact]
+    public async Task TwoAdditionsAndTwoRemovals_AreLeftForTheAuthorToPair()
+    {
+        GiveRenamedAway("Perfect", LongProse(1, 200));
+        GiveRenamedAway("Soju", LongProse(500, 200));
+        GiveDrive("file-1", "Chapter 11 - Endgame.docx", 1, LongProse(1, 200));
+        GiveDrive("file-2", "Chapter 29 - CoOp.docx", 2, LongProse(500, 200));
+
+        var plan = await Plan();
+
+        Assert.All(plan.Chapters.Where(c => c.Action == ChapterSyncAction.Added),
+            c => Assert.Null(c.RenamedFrom));
+    }
+
+    [Fact]
+    public async Task APairedRename_MovesTheFileInACommitOfItsOwnBeforeTheContent()
+    {
+        GiveRenamedAway("Perfect", LongProse(1, 200));
+        GiveDrive("file-1", "Chapter 11 - Endgame.docx", 1, LongProse(1, 100));
+
+        var plan = await Plan();
+        plan.Chapters.Single(c => c.Title == "Endgame").RenamedFrom =
+            plan.Chapters.Single(c => c.Title == "Perfect");
+        plan.Chapters.Single(c => c.Title == "Perfect").PairedAway = true;
+
+        var result = await _sync.ApplyAsync(plan);
+
+        Assert.Equal(2, _git.Commits.Count);
+        Assert.NotNull(result.RenameCommitSha);
+
+        // The move commit carries no content at all -- that is what makes the rename exact.
+        var move = _git.Commits[0];
+        Assert.Empty(move.Files);
+        Assert.Empty(move.Deletions);
+        Assert.Contains(new RepoMove("Connected/Chapters/Perfect.md", "Connected/Chapters/Endgame.md"), move.Moves!);
+        Assert.Contains(new RepoMove("Connected/WordDocs/Perfect.docx", "Connected/WordDocs/Endgame.docx"), move.Moves!);
+        Assert.StartsWith("Rename Connected - Perfect -> Endgame", move.Message);
+
+        // The content lands afterwards, and the old path is never deleted outright.
+        Assert.Contains("Connected/Chapters/Endgame.md", _git.Commits[1].Files.Select(f => f.Path));
+        Assert.DoesNotContain("Connected/Chapters/Perfect.md", _git.Commits[1].Deletions);
+    }
+
+    [Fact]
+    public async Task WithoutAPairing_TheRemovalIsAPlainDeletionInOneCommit()
+    {
+        GiveRenamedAway("Perfect", LongProse(9000, 200));
+        GiveDrive("file-1", "Chapter 11 - Endgame.docx", 1, LongProse(1, 200));
+
+        var plan = await Plan();
+        var endgame = plan.Chapters.Single(c => c.Title == "Endgame");
+        if (endgame.RenamedFrom is { } auto) { auto.PairedAway = false; endgame.RenamedFrom = null; }
+
+        await _sync.ApplyAsync(plan);
+
+        Assert.Single(_git.Commits);
+        Assert.Contains("Connected/Chapters/Perfect.md", _git.Commits[0].Deletions);
+    }
+
+    [Fact]
+    public async Task APairedRename_RecordsTheOldTitleInTheMessage()
+    {
+        GiveRenamedAway("Perfect", LongProse(1, 200));
+        GiveDrive("file-1", "Chapter 11 - Endgame.docx", 1, LongProse(1, 100));
+
+        var plan = await Plan();
+        await _sync.ApplyAsync(plan);
+
+        Assert.Contains("was Perfect, moved in the preceding commit", _git.Commits[1].Message);
     }
 }

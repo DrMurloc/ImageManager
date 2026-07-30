@@ -134,6 +134,7 @@ public sealed class ChapterVersionSync : IChapterVersionSync
         }
 
         planned.AddRange(Drift(planned, repo));
+        await ProposeRenamesAsync(planned, ct);
 
         return new ChapterSyncPlan
         {
@@ -181,6 +182,53 @@ public sealed class ChapterVersionSync : IChapterVersionSync
         => !repo.TryGetValue(markdownPath, out var committed) ? ChapterSyncAction.Added
             : committed == sha ? ChapterSyncAction.Unchanged
             : ChapterSyncAction.Updated;
+
+    // Offers each addition the removals it might be a retitle of, ranked by how much prose they share.
+    //
+    // Ranking is only a hint. Across a wholesale rewrite the overlap collapses towards zero, so a
+    // confident-looking score means little and a low one disproves nothing -- which is exactly why the
+    // pairing is the author's to confirm. A lone addition facing a lone removal is pre-selected, since
+    // that is nearly always the answer, and it can be cleared.
+    private async Task ProposeRenamesAsync(List<PlannedChapter> planned, CancellationToken ct)
+    {
+        var additions = planned.Where(c => c.Action == ChapterSyncAction.Added).ToList();
+        var removals = planned.Where(c => c.Action == ChapterSyncAction.Removed).ToList();
+        if (additions.Count == 0 || removals.Count == 0) return;
+
+        var fingerprints = new Dictionary<string, ChapterFingerprint>(StringComparer.Ordinal);
+        foreach (var removal in removals)
+        {
+            var committed = await _git.ReadTextAsync(removal.MarkdownPath, ct);
+            if (!string.IsNullOrEmpty(committed))
+                fingerprints[removal.Id] = ChapterSimilarity.Fingerprint(committed);
+        }
+
+        foreach (var addition in additions)
+        {
+            var mine = ChapterSimilarity.Fingerprint(addition.Markdown);
+
+            addition.RenameCandidates = removals
+                .Where(r => r.Book == addition.Book)
+                .Select(r => new RenameCandidate(r.Id, r.Title,
+                    fingerprints.TryGetValue(r.Id, out var theirs) ? ChapterSimilarity.Jaccard(mine, theirs) : 0))
+                .OrderByDescending(c => c.Similarity)
+                .ThenBy(c => c.Title, StringComparer.Ordinal)
+                .ToList();
+        }
+
+        // Pre-select only when the answer is unambiguous: one addition, one removal, one book.
+        foreach (var book in additions.Select(a => a.Book).Distinct(StringComparer.Ordinal))
+        {
+            var added = additions.Where(a => a.Book == book).ToList();
+            var gone = removals.Where(r => r.Book == book).ToList();
+            if (added.Count == 1 && gone.Count == 1)
+            {
+                added[0].RenamedFrom = gone[0];
+                added[0].RenameAutoSuggested = true;
+                gone[0].PairedAway = true;
+            }
+        }
+    }
 
     // Chapter files in the repository that nothing in Drive accounts for.
     //
@@ -266,8 +314,14 @@ public sealed class ChapterVersionSync : IChapterVersionSync
         {
             if (chapter.Action == ChapterSyncAction.Removed)
             {
-                deletions.Add(chapter.MarkdownPath);
-                deletions.Add(chapter.DocxPath);
+                // A removal paired into a rename is not deleted: the move already carried its file to
+                // the new name. It still leaves the manifest, since the chapter now lives under the
+                // renamed entry.
+                if (!chapter.PairedAway)
+                {
+                    deletions.Add(chapter.MarkdownPath);
+                    deletions.Add(chapter.DocxPath);
+                }
                 manifest.Remove(chapter.Id);
                 continue;
             }
@@ -305,6 +359,30 @@ public sealed class ChapterVersionSync : IChapterVersionSync
             files,
             deletions.Where(p => !written.Contains(p)).Distinct(StringComparer.Ordinal).ToList());
 
+        // The moves go in a commit of their own, ahead of any content change. Git records no renames,
+        // so the only way to make one certain is a commit where the file's bytes are untouched: the
+        // similarity match is then exact instead of a guess. Combining the two would drop the overlap
+        // to near nothing on a rewritten chapter and the link would be lost.
+        var renames = approved
+            .Where(c => c.RenamedFrom is not null)
+            .Select(c => c.RenamedFrom!)
+            .ToList();
+
+        string? renameSha = null;
+        if (renames.Count > 0)
+        {
+            var moves = new List<RepoMove>();
+            foreach (var chapter in approved.Where(c => c.RenamedFrom is not null))
+            {
+                moves.Add(new RepoMove(chapter.RenamedFrom!.MarkdownPath, chapter.MarkdownPath));
+                moves.Add(new RepoMove(chapter.RenamedFrom!.DocxPath, chapter.DocxPath));
+            }
+
+            renameSha = await _git.CommitAsync(new RepoCommit(
+                ChapterCommitMessage.ForRenames(approved.Where(c => c.RenamedFrom is not null).ToList()),
+                Array.Empty<RepoFile>(), Array.Empty<string>(), moves), ct);
+        }
+
         // Commit first: a failure here leaves the index untouched rather than describing a state
         // the repository never reached.
         var sha = await _git.CommitAsync(commit, ct);
@@ -333,6 +411,11 @@ public sealed class ChapterVersionSync : IChapterVersionSync
                 (previous.Number != chapter.Number || previous.Book != chapter.Book))
                 await _index.DeleteChapterAsync(previous.Book, previous.Number, ct);
 
+            // A paired rename inherits the old chapter's indexed passages, which are keyed by its
+            // number. Drift pairings have no known number, so there is nothing to clear.
+            if (chapter.RenamedFrom is { Previous: { } inherited })
+                await _index.DeleteChapterAsync(inherited.Book, inherited.Number, ct);
+
             // Indexes the plain text, exactly as the standalone indexing page does, so both paths
             // put the same content in the index.
             await _index.IndexChapterAsync(chapter.Book, chapter.Number, chapter.Title,
@@ -340,6 +423,6 @@ public sealed class ChapterVersionSync : IChapterVersionSync
             reindexed++;
         }
 
-        return new ChapterSyncResult(sha, approved.Count - removed, reindexed, removed);
+        return new ChapterSyncResult(sha, approved.Count - removed, reindexed, removed, renameSha);
     }
 }

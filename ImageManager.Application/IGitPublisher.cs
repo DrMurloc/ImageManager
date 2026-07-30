@@ -4,7 +4,17 @@ namespace ImageManager.Application;
 // backups travel the same path.
 public sealed record RepoFile(string Path, byte[] Content);
 
-public sealed record RepoCommit(string Message, IReadOnlyList<RepoFile> Files, IReadOnlyList<string> Deletions);
+// Moving a file to a new path while keeping its content byte-for-byte. Git records no rename of its
+// own -- every "renamed" label is a similarity guess made when a diff is displayed -- so the only way
+// to make a rename certain is to commit the move on its own, with the content untouched. The new tree
+// entry reuses the existing blob, which both proves the content is identical and costs no upload.
+public sealed record RepoMove(string From, string To);
+
+public sealed record RepoCommit(
+    string Message,
+    IReadOnlyList<RepoFile> Files,
+    IReadOnlyList<string> Deletions,
+    IReadOnlyList<RepoMove>? Moves = null);
 
 // Writes to the public chapter-version repository.
 //

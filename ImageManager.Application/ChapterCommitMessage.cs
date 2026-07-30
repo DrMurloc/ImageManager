@@ -35,11 +35,34 @@ public static class ChapterCommitMessage
 
         Count(ChapterSyncAction.Added, "added");
         Count(ChapterSyncAction.Updated, "edited");
-        Count(ChapterSyncAction.Renamed, "renamed");
+        var paired = changes.Count(c => c.RenamedFrom is not null);
+        var renamed = changes.Count(c => c.Action == ChapterSyncAction.Renamed) + paired;
+        if (renamed > 0) counts.Add($"{renamed} renamed");
         Count(ChapterSyncAction.Reordered, "reordered");
         Count(ChapterSyncAction.Removed, "removed");
 
         return $"Re-sync {changes.Count} chapter{(changes.Count == 1 ? "" : "s")}: {string.Join(", ", counts)}";
+    }
+
+    // The message for the move-only commit that precedes a content change.
+    public static string ForRenames(IReadOnlyList<PlannedChapter> renamed)
+    {
+        var pairs = renamed
+            .OrderBy(c => c.Book, StringComparer.Ordinal)
+            .ThenBy(c => c.Number)
+            .Select(c => $"{c.Book} - {c.RenamedFrom!.Title} -> {c.Title}")
+            .ToList();
+
+        var subject = pairs.Count == 1
+            ? $"Rename {pairs[0]}"
+            : $"Rename {pairs.Count} chapters";
+
+        var body = string.Join("\n", pairs);
+        return subject
+             + "\n\nContent is untouched, so the rename is recorded exactly rather than inferred"
+             + "\nfrom similarity.\n\n"
+             + body
+             + "\n";
     }
 
     public static string Body(IReadOnlyList<PlannedChapter> changes)
@@ -83,6 +106,9 @@ public static class ChapterCommitMessage
 
         if (chapter.Match is { Kind: ChapterMatchKind.Merge } merge)
             return $"merged from {string.Join(", ", merge.Sources)}";
+
+        if (chapter.RenamedFrom is { } paired)
+            return $"was {paired.Title}, moved in the preceding commit";
 
         if (chapter.Action == ChapterSyncAction.Renamed && chapter.Previous is { } renamed)
             return $"was {renamed.Title}";

@@ -53,6 +53,13 @@
 {
     <MudAlert Severity="Severity.Success" Class="mb-2">
         Committed @_committed.Committed chapter(s), re-indexed @_committed.Reindexed, removed @_committed.Removed.
+        @if (_committed.RenameCommitSha is not null)
+        {
+            <MudLink Href="@($"{Sync.RepositoryUrl}/commit/{_committed.RenameCommitSha}")" Target="_blank"
+                     Class="mr-3">
+                View rename commit @_committed.RenameCommitSha[..7]
+            </MudLink>
+        }
         @if (_committed.CommitSha is not null)
         {
             <MudLink Href="@($"{Sync.RepositoryUrl}/commit/{_committed.CommitSha}")" Target="_blank">
@@ -115,10 +122,11 @@
             </GroupHeaderTemplate>
             <RowTemplate>
                 <MudTd>
-                    <MudCheckBox T="bool" @bind-Value="context.Approved" Dense="true" />
+                    <MudCheckBox T="bool" @bind-Value="context.Approved" Dense="true"
+                                 Disabled="@context.PairedAway" />
                 </MudTd>
                 <MudTd DataLabel="Action">
-                    <MudChip T="string" Size="Size.Small" Color="@Colour(context.Action)">@context.Action</MudChip>
+                    <MudChip T="string" Size="Size.Small" Color="@Colour(context.Effective)">@context.Effective</MudChip>
                 </MudTd>
                 <MudTd DataLabel="Chapter">@context.Number</MudTd>
                 <MudTd DataLabel="Title">@context.Title</MudTd>
@@ -127,7 +135,40 @@
                     {
                         <MudChip T="string" Size="Size.Small" Color="Color.Warning" Class="mr-1">needs review</MudChip>
                     }
-                    <MudText Typo="Typo.body2" Class="d-inline">@Explain(context)</MudText>
+
+                    @if (context.RenameAutoSuggested)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning" Class="mr-1">suggested rename</MudChip>
+                    }
+
+                    @if (context.Action == ChapterSyncAction.Added && _plan is not null
+                         && _plan.PairableWith(context).Count > 0)
+                    {
+                        <MudSelect T="string" Label="Renamed from" Dense="true" Margin="Margin.Dense"
+                                   Clearable="true" Style="max-width:340px"
+                                   Value="@context.RenamedFrom?.Id"
+                                   ValueChanged="@(id => Pair(context, id))">
+                            @foreach (var candidate in context.RenameCandidates
+                                      .Where(c => _plan.PairableWith(context).Any(p => p.Id == c.Id)))
+                            {
+                                <MudSelectItem T="string" Value="@candidate.Id">
+                                    @candidate.Title (@candidate.Similarity.ToString("P0") match)
+                                </MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                    else if (context.PairedAway)
+                    {
+                        <MudText Typo="Typo.body2" Class="d-inline mud-text-secondary">
+                            Kept as a rename &mdash; its file moves to
+                            <b>@(_plan?.Chapters.FirstOrDefault(c => c.RenamedFrom?.Id == context.Id)?.Title)</b>
+                            in a commit of its own, so the history follows.
+                        </MudText>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.body2" Class="d-inline">@Explain(context)</MudText>
+                    }
                 </MudTd>
             </RowTemplate>
         </MudTable>
@@ -330,6 +371,20 @@ else if (!_busy)
                 : "No longer in Drive.";
 
         return "";
+    }
+
+    // Claims a removal as the previous name of an addition, or releases it when cleared.
+    private void Pair(PlannedChapter added, string? removedId)
+    {
+        if (added.RenamedFrom is { } previous) previous.PairedAway = false;
+        added.RenameAutoSuggested = false;
+
+        added.RenamedFrom = removedId is null
+            ? null
+            : _plan?.Chapters.FirstOrDefault(c => c.Id == removedId);
+
+        if (added.RenamedFrom is { } claimed) claimed.PairedAway = true;
+        ResetSubject();
     }
 
     // The generated subject, which the user can edit or restore.

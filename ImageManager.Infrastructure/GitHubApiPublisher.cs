@@ -75,14 +75,26 @@ public sealed class GitHubApiPublisher : IGitPublisher
         foreach (var file in commit.Files)
             entries.Add(new TreeEntry(file.Path, BlobMode, "blob", await CreateBlobAsync(client, file.Content, ct)));
 
+        var moves = commit.Moves ?? Array.Empty<RepoMove>();
+
         // A deletion is a tree entry with a null sha, which only means anything relative to a base
         // tree. Paths that are not in that tree would fail the whole commit, so they are filtered:
         // a file someone already removed by hand should not block a sync.
-        if (head is not null && commit.Deletions.Count > 0)
+        if (head is not null && (commit.Deletions.Count > 0 || moves.Count > 0))
         {
             var present = await TreeAsync(client, head.TreeSha, ct);
+
             foreach (var path in commit.Deletions.Where(present.ContainsKey))
                 entries.Add(new TreeEntry(path, BlobMode, "blob", null));
+
+            // The destination points at the source's existing blob, so the content cannot differ by
+            // a single byte -- which is what lets git match the rename with certainty.
+            foreach (var move in moves)
+            {
+                if (!present.TryGetValue(move.From, out var blob)) continue;
+                entries.Add(new TreeEntry(move.To, BlobMode, "blob", blob));
+                entries.Add(new TreeEntry(move.From, BlobMode, "blob", null));
+            }
         }
 
         if (entries.Count == 0) return null;

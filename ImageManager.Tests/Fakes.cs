@@ -113,6 +113,15 @@ public sealed class FakeGitPublisher : IGitPublisher
     public Task<string?> CommitAsync(RepoCommit commit, CancellationToken ct = default)
     {
         Commits.Add(commit);
+
+        // Moves carry content across unchanged, exactly as reusing the source blob would.
+        foreach (var move in commit.Moves ?? Array.Empty<RepoMove>())
+        {
+            if (!Files.TryGetValue(move.From, out var content)) continue;
+            Files[move.To] = content;
+            Files.Remove(move.From);
+        }
+
         foreach (var file in commit.Files)
             Files[file.Path] = System.Text.Encoding.UTF8.GetString(file.Content);
         foreach (var path in commit.Deletions)
