@@ -72,6 +72,65 @@ public sealed class FakeSearchIndex : ISearchIndex
         Indexed.Add((book, chapterNumber, chapterName, chunks));
         return Task.CompletedTask;
     }
+
+    public Task DeleteChapterAsync(string book, int chapterNumber, CancellationToken ct = default)
+    {
+        Deleted.Add((book, chapterNumber));
+        Indexed.RemoveAll(i => i.Book == book && i.Number == chapterNumber);
+        return Task.CompletedTask;
+    }
+
+    public readonly List<(string Book, int Number)> Deleted = new();
+}
+
+public sealed class FakeDocxMarkdownConverter : IDocxMarkdownConverter
+{
+    // Keyed by the first byte of the document, so a test can hand out distinct "documents"
+    // without building real .docx files.
+    public readonly Dictionary<byte, string> MarkdownByFirstByte = new();
+    public string Default = "# Chapter\n\nProse.\n";
+
+    public string ToMarkdown(byte[] docx)
+        => docx.Length > 0 && MarkdownByFirstByte.TryGetValue(docx[0], out var markdown) ? markdown : Default;
+}
+
+public sealed class FakeGitPublisher : IGitPublisher
+{
+    public readonly Dictionary<string, string> Files = new(StringComparer.Ordinal);
+    public readonly List<RepoCommit> Commits = new();
+    public string? NextCommitSha = "commit-1";
+
+    public bool IsConfigured { get; set; } = true;
+    public string RepositoryUrl => "https://github.com/test/repo";
+
+    public Task<string?> ReadTextAsync(string path, CancellationToken ct = default)
+        => Task.FromResult(Files.TryGetValue(path, out var content) ? content : null);
+
+    public Task<IReadOnlyDictionary<string, string>> ListAsync(CancellationToken ct = default)
+        => Task.FromResult((IReadOnlyDictionary<string, string>)Files.ToDictionary(
+            f => f.Key, f => ImageManager.Domain.GitBlobSha.Of(f.Value), StringComparer.Ordinal));
+
+    public readonly List<string?> Parents = new();
+
+    public Task<string?> CommitAsync(RepoCommit commit, string? parentCommitSha = null, CancellationToken ct = default)
+    {
+        Commits.Add(commit);
+        Parents.Add(parentCommitSha);
+
+        // Moves carry content across unchanged, exactly as reusing the source blob would.
+        foreach (var move in commit.Moves ?? Array.Empty<RepoMove>())
+        {
+            if (!Files.TryGetValue(move.From, out var content)) continue;
+            Files[move.To] = content;
+            Files.Remove(move.From);
+        }
+
+        foreach (var file in commit.Files)
+            Files[file.Path] = System.Text.Encoding.UTF8.GetString(file.Content);
+        foreach (var path in commit.Deletions)
+            Files.Remove(path);
+        return Task.FromResult(NextCommitSha);
+    }
 }
 
 public sealed class FakeDocxTextExtractor : IDocxTextExtractor

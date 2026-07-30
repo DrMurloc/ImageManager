@@ -8,4 +8,8 @@ public interface ISearchIndex
 
     // Replaces all indexed chunks for a chapter with the supplied ones.
     Task IndexChapterAsync(string book, int chapterNumber, string chapterName, IReadOnlyList<string> chunks, CancellationToken ct = default);
+
+    // Drops every chunk indexed under a book and chapter number. Needed when a chapter is
+    // renumbered or deleted, since chunk ids are built from the number and would otherwise linger.
+    Task DeleteChapterAsync(string book, int chapterNumber, CancellationToken ct = default);
 }

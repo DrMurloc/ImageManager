@@ -15,4 +15,8 @@ public sealed class GoogleDriveOptions
 
     // Drive folder ID of the /Books root, under which per-book chapter folders are created.
     public string BooksRootFolderId { get; set; } = "";
+
+    // Drive folder ID holding archived drafts, one folder per snapshot, each with a folder per book.
+    // Used once to seed the chapter-version repository with the history the manuscript grew out of.
+    public string SeedRootFolderId { get; set; } = "";
 }

@@ -1,0 +1,395 @@
+@page "/chapter-versions"
+@using System.Security.Claims
+@inject IChapterVersionSync Sync
+@inject IChapterSeedImporter Seed
+@inject IGoogleUserTokens Tokens
+@inject AuthenticationStateProvider AuthState
+@inject IOptions<GoogleDriveOptions> DriveOptions
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<PageTitle>Chapter Versions</PageTitle>
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2">
+    <MudText Typo="Typo.h5">Chapter Versions</MudText>
+    <MudSpacer />
+    <MudButton StartIcon="@Icons.Material.Filled.Search" OnClick="Scan" Disabled="_busy">Scan for changes</MudButton>
+    <MudButton StartIcon="@Icons.Material.Filled.Commit" Color="Color.Primary" Variant="Variant.Filled"
+               OnClick="Commit" Disabled="@(_busy || ApprovedCount == 0)">
+        Commit @(ApprovedCount > 0 ? $"({ApprovedCount})" : "") &amp; reindex
+    </MudButton>
+</MudStack>
+
+<MudText Typo="Typo.body2" Class="mb-4 mud-text-secondary">
+    Commits each chapter as markdown for readable diffs, with the original Word file alongside as a
+    backup, to <MudLink Href="@Sync.RepositoryUrl" Target="_blank">@Sync.RepositoryUrl</MudLink>.
+    Chapters whose prose hasn't changed are skipped. Committing also re-indexes what changed into
+    Azure AI Search.
+</MudText>
+
+@if (!Sync.IsConfigured)
+{
+    <MudAlert Severity="Severity.Warning" Class="mb-2">
+        GitHub:Owner / Repo / Token aren't configured — set them (User Secrets) before syncing.
+    </MudAlert>
+}
+@if (string.IsNullOrWhiteSpace(BooksRoot))
+{
+    <MudAlert Severity="Severity.Warning" Class="mb-2">GoogleDrive:BooksRootFolderId isn't configured.</MudAlert>
+}
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-2">@_error</MudAlert>
+}
+@if (_needsReconnect)
+{
+    <MudAlert Severity="Severity.Warning" Class="mb-2">
+        Your Google connection expired.
+        <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Login" OnClick="Reconnect">Reconnect Google</MudButton>
+    </MudAlert>
+}
+
+@if (_committed is not null)
+{
+    <MudAlert Severity="Severity.Success" Class="mb-2">
+        Committed @_committed.Committed chapter(s), re-indexed @_committed.Reindexed, removed @_committed.Removed.
+        @if (_committed.RenameCommitSha is not null)
+        {
+            <MudLink Href="@($"{Sync.RepositoryUrl}/commit/{_committed.RenameCommitSha}")" Target="_blank"
+                     Class="mr-3">
+                View rename commit @_committed.RenameCommitSha[..7]
+            </MudLink>
+        }
+        @if (_committed.CommitSha is not null)
+        {
+            <MudLink Href="@($"{Sync.RepositoryUrl}/commit/{_committed.CommitSha}")" Target="_blank">
+                View commit @_committed.CommitSha[..7]
+            </MudLink>
+        }
+    </MudAlert>
+}
+
+@if (_busy)
+{
+    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
+        <MudProgressCircular Indeterminate="true" Size="Size.Small" />
+        <MudText>@_status</MudText>
+    </MudStack>
+}
+
+@if (_plan is not null)
+{
+    <MudStack Row="true" Spacing="2" Class="mb-3" AlignItems="AlignItems.Center">
+        <MudChip T="string" Color="Color.Primary" Size="Size.Small">@_plan.Changes.Count changed</MudChip>
+        <MudChip T="string" Size="Size.Small">@_plan.UnchangedCount unchanged</MudChip>
+        @if (_plan.Review.Count > 0)
+        {
+            <MudChip T="string" Color="Color.Warning" Size="Size.Small">@_plan.Review.Count need review</MudChip>
+        }
+    </MudStack>
+
+    @if (_plan.Review.Count > 0)
+    {
+        <MudAlert Severity="Severity.Info" Class="mb-3">
+            Chapters below with a <b>needs review</b> note weren't in the manifest, so their relationship
+            to what's already committed was inferred from the prose. Untick anything you'd rather leave
+            out of this commit — it'll be proposed again next scan.
+        </MudAlert>
+    }
+
+    @if (_plan.Changes.Count == 0)
+    {
+        <MudAlert Severity="Severity.Success">Nothing to commit — every chapter matches what's already in the repository.</MudAlert>
+    }
+    else
+    {
+        <MudTextField @bind-Value="_subject" Label="Commit subject" Variant="Variant.Outlined"
+                      Class="mb-1" Immediate="true" MaxLength="200"
+                      HelperText="The per-chapter breakdown is appended automatically. Leave blank for the default." />
+        <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Restore"
+                   OnClick="ResetSubject" Class="mb-3">Reset to generated</MudButton>
+
+        <MudTable Items="_plan.Changes" Hover="true" Dense="true" GroupBy="_groupBy">
+            <HeaderContent>
+                <MudTh Style="width:1%">Include</MudTh>
+                <MudTh>Action</MudTh>
+                <MudTh>Chapter</MudTh>
+                <MudTh>Title</MudTh>
+                <MudTh>Notes</MudTh>
+            </HeaderContent>
+            <GroupHeaderTemplate>
+                <MudTh Class="mud-table-cell-custom-group" colspan="5">@context.Key</MudTh>
+            </GroupHeaderTemplate>
+            <RowTemplate>
+                <MudTd>
+                    <MudCheckBox T="bool" @bind-Value="context.Approved" Dense="true"
+                                 Disabled="@context.PairedAway" />
+                </MudTd>
+                <MudTd DataLabel="Action">
+                    <MudChip T="string" Size="Size.Small" Color="@Colour(context.Effective)">@context.Effective</MudChip>
+                </MudTd>
+                <MudTd DataLabel="Chapter">@context.Number</MudTd>
+                <MudTd DataLabel="Title">@context.Title</MudTd>
+                <MudTd DataLabel="Notes">
+                    @if (context.NeedsReview)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning" Class="mr-1">needs review</MudChip>
+                    }
+
+                    @if (context.RenameAutoSuggested)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning" Class="mr-1">suggested rename</MudChip>
+                    }
+
+                    @if (context.Action == ChapterSyncAction.Added && _plan is not null
+                         && _plan.PairableWith(context).Count > 0)
+                    {
+                        <MudSelect T="string" Label="Renamed from" Dense="true" Margin="Margin.Dense"
+                                   Clearable="true" Style="max-width:340px"
+                                   Value="@context.RenamedFrom?.Id"
+                                   ValueChanged="@(id => Pair(context, id))">
+                            @foreach (var candidate in context.RenameCandidates
+                                      .Where(c => _plan.PairableWith(context).Any(p => p.Id == c.Id)))
+                            {
+                                <MudSelectItem T="string" Value="@candidate.Id">
+                                    @candidate.Title (@candidate.Similarity.ToString("P0") match)
+                                </MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                    else if (context.PairedAway)
+                    {
+                        <MudText Typo="Typo.body2" Class="d-inline mud-text-secondary">
+                            Kept as a rename &mdash; its file moves to
+                            <b>@(_plan?.Chapters.FirstOrDefault(c => c.RenamedFrom?.Id == context.Id)?.Title)</b>
+                            in a commit of its own, so the history follows.
+                        </MudText>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.body2" Class="d-inline">@Explain(context)</MudText>
+                    }
+                </MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+}
+else if (!_busy)
+{
+    <MudText>Scan to see what changed since the last commit.</MudText>
+}
+
+<MudExpansionPanels Class="mt-6">
+    <MudExpansionPanel Text="Seed history from archived drafts (one-time)">
+        <MudText Typo="Typo.body2" Class="mb-2 mud-text-secondary">
+            Commits old drafts as the base of the repository's history, one commit per snapshot folder,
+            in folder-name order. Expects
+            <code>&lt;SeedRoot&gt;/&lt;snapshot&gt;/&lt;Book&gt;/Chapter N - Title.docx</code>, so name the
+            snapshot folders so they sort oldest-first. Run this <b>before</b> your first scan, so the
+            history reads in order.
+        </MudText>
+
+        @if (string.IsNullOrWhiteSpace(SeedRoot))
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-2">GoogleDrive:SeedRootFolderId isn't configured.</MudAlert>
+        }
+
+        @if (_seedResult is not null)
+        {
+            <MudAlert Severity="Severity.Success" Class="mb-2">
+                Seeded @_seedResult.Commits commit(s):
+                @string.Join(", ", _seedResult.Snapshots.Select(s => $"{s.Name} ({s.Chapters})"))
+            </MudAlert>
+
+            @if (_seedResult.Skipped.Count > 0)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mb-2">
+                    Skipped @_seedResult.Skipped.Count file(s) that don't follow
+                    <code>Chapter N - Title.docx</code>:
+                    <ul>
+                        @foreach (var skipped in _seedResult.Skipped.Take(20))
+                        {
+                            <li>@skipped</li>
+                        }
+                    </ul>
+                </MudAlert>
+            }
+        }
+
+        <MudButton StartIcon="@Icons.Material.Filled.History" Color="Color.Secondary" Variant="Variant.Filled"
+                   OnClick="RunSeed" Disabled="@(_busy || !Sync.IsConfigured || string.IsNullOrWhiteSpace(SeedRoot))">
+            Seed history
+        </MudButton>
+    </MudExpansionPanel>
+</MudExpansionPanels>
+
+@code {
+    private ChapterSyncPlan? _plan;
+    private ChapterSyncResult? _committed;
+    private SeedResult? _seedResult;
+    private bool _busy;
+    private bool _needsReconnect;
+    private string? _error;
+    private string _status = "";
+    private string _subject = "";
+    private string _email = "";
+
+    private readonly TableGroupDefinition<PlannedChapter> _groupBy = new()
+    {
+        Selector = c => c.Book
+    };
+
+    private string BooksRoot => DriveOptions.Value.BooksRootFolderId;
+    private string SeedRoot => DriveOptions.Value.SeedRootFolderId;
+
+    private int ApprovedCount => _plan?.Changes.Count(c => c.Approved) ?? 0;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var auth = await AuthState.GetAuthenticationStateAsync();
+        _email = auth.User.FindFirst(ClaimTypes.Email)?.Value ?? "";
+    }
+
+    private async Task<string?> Token()
+    {
+        var token = await Tokens.GetValidAccessTokenAsync(_email);
+        if (token is null) _needsReconnect = true;
+        return token;
+    }
+
+    private async Task Scan()
+    {
+        _error = null;
+        _committed = null;
+        _needsReconnect = false;
+        if (string.IsNullOrWhiteSpace(BooksRoot) || !Sync.IsConfigured) return;
+
+        var token = await Token();
+        if (token is null) return;
+
+        _busy = true;
+        _status = "Reading chapters from Drive and comparing against the repository...";
+        try
+        {
+            _plan = await Sync.PlanAsync(token, BooksRoot);
+            ResetSubject();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task Commit()
+    {
+        if (_plan is null) return;
+
+        _error = null;
+        _busy = true;
+        _status = "Committing and re-indexing...";
+        try
+        {
+            _committed = await Sync.ApplyAsync(_plan, _subject);
+            Snackbar.Add($"Committed {_committed.Committed} chapter(s).", Severity.Success);
+
+            // The plan describes a state that no longer exists once it is applied.
+            _plan = null;
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+            Snackbar.Add($"Sync failed: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RunSeed()
+    {
+        _error = null;
+        var token = await Token();
+        if (token is null) return;
+
+        _busy = true;
+        _status = "Committing archived drafts...";
+        try
+        {
+            _seedResult = await Seed.SeedAsync(token, SeedRoot);
+            Snackbar.Add($"Seeded {_seedResult.Commits} commit(s).", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+            Snackbar.Add($"Seeding failed: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static Color Colour(ChapterSyncAction action) => action switch
+    {
+        ChapterSyncAction.Added => Color.Success,
+        ChapterSyncAction.Updated => Color.Primary,
+        ChapterSyncAction.Renamed => Color.Info,
+        ChapterSyncAction.Reordered => Color.Tertiary,
+        ChapterSyncAction.Removed => Color.Error,
+        _ => Color.Default
+    };
+
+    private static string Explain(PlannedChapter chapter)
+    {
+        if (chapter.Match is { } match)
+        {
+            var sources = string.Join(", ", match.Sources);
+            return match.Kind switch
+            {
+                ChapterMatchKind.Split => $"Looks like part of {sources} — {match.Score:P0} of its text is already there.",
+                ChapterMatchKind.Merge => $"Looks like {sources} folded together.",
+                ChapterMatchKind.Same => $"Same prose as {sources}.",
+                ChapterMatchKind.Ambiguous => $"Partly resembles {sources} ({match.Score:P0}) — new chapter, or a rewrite?",
+                _ => "No resemblance to anything committed — treated as new."
+            };
+        }
+
+        if (chapter.Action == ChapterSyncAction.Renamed && chapter.Previous is { } renamed)
+            return $"Retitled from \"{renamed.Title}\" — the file moves with it.";
+
+        if (chapter.Action == ChapterSyncAction.Reordered && chapter.Previous is { } moved)
+            return $"Was chapter {moved.Number}, now {chapter.Number}. Prose unchanged; only index.md moves.";
+
+        if (chapter.Action == ChapterSyncAction.Removed)
+            return chapter.Previous is null
+                ? "In the repository but not in Drive, and not in the manifest — left over from before the tool took over."
+                : "No longer in Drive.";
+
+        return "";
+    }
+
+    // Claims a removal as the previous name of an addition, or releases it when cleared.
+    private void Pair(PlannedChapter added, string? removedId)
+    {
+        if (added.RenamedFrom is { } previous) previous.PairedAway = false;
+        added.RenameAutoSuggested = false;
+
+        added.RenamedFrom = removedId is null
+            ? null
+            : _plan?.Chapters.FirstOrDefault(c => c.Id == removedId);
+
+        if (added.RenamedFrom is { } claimed) claimed.PairedAway = true;
+        ResetSubject();
+    }
+
+    // The generated subject, which the user can edit or restore.
+    private void ResetSubject()
+        => _subject = _plan is null ? "" : ChapterCommitMessage.Subject(_plan.Changes);
+
+    private void Reconnect() => Nav.NavigateTo("/login?returnUrl=/chapter-versions", forceLoad: true);
+}
