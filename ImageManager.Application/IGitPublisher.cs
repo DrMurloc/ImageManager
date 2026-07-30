@@ -1,0 +1,32 @@
+namespace ImageManager.Application;
+
+// A file to place in the chapter repository. Bytes rather than text so markdown and .docx
+// backups travel the same path.
+public sealed record RepoFile(string Path, byte[] Content);
+
+public sealed record RepoCommit(string Message, IReadOnlyList<RepoFile> Files, IReadOnlyList<string> Deletions);
+
+// Writes to the public chapter-version repository.
+//
+// History is append-only here on purpose: the sync never rolls anything back, so there is no need
+// to read past commits, rewrite them, or keep a working copy on disk.
+public interface IGitPublisher
+{
+    bool IsConfigured { get; }
+
+    // Human-facing repository location, for links in the UI.
+    string RepositoryUrl { get; }
+
+    // Text of a single file on the default branch, or null when it does not exist.
+    Task<string?> ReadTextAsync(string path, CancellationToken ct = default);
+
+    // Every file on the default branch, keyed by path with git's blob id as the value. The blob id
+    // makes it possible to tell whether a file already holds the content we are about to write --
+    // which is how a chapter with no manifest entry is recognised as already committed rather than
+    // reported as new.
+    Task<IReadOnlyDictionary<string, string>> ListAsync(CancellationToken ct = default);
+
+    // Commits every file and deletion together. Returns the new commit sha, or null when the
+    // resulting tree would be identical to what is already there.
+    Task<string?> CommitAsync(RepoCommit commit, CancellationToken ct = default);
+}

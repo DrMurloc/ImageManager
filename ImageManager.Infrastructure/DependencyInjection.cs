@@ -18,6 +18,7 @@ public static class DependencyInjection
         services.Configure<GoogleDriveOptions>(configuration.GetSection(GoogleDriveOptions.Section));
         services.Configure<AzureStorageOptions>(configuration.GetSection(AzureStorageOptions.Section));
         services.Configure<AzureSearchOptions>(configuration.GetSection(AzureSearchOptions.Section));
+        services.Configure<GitHubOptions>(configuration.GetSection(GitHubOptions.Section));
 
         services.AddSingleton(sp =>
         {
@@ -35,6 +36,8 @@ public static class DependencyInjection
         services.AddSingleton<IDriveUploader, DriveUploader>();
         services.AddSingleton<IGoogleUserTokens, GoogleUserTokenStore>();
         services.AddSingleton<IDocxTextExtractor, OpenXmlDocxTextExtractor>();
+        services.AddSingleton<IDocxMarkdownConverter, OpenXmlDocxMarkdownConverter>();
+        services.AddSingleton<IGitPublisher, GitHubApiPublisher>();
         services.AddSingleton<ISearchIndex, AzureSearchIndex>();
         services.AddSingleton<ISearchQuery, AzureSearchQuery>();
         services.AddSingleton<INoteStore, BlobNoteStore>();
