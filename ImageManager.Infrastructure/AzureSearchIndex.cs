@@ -1,4 +1,5 @@
 using Azure;
+using Azure.Core;
 using Azure.Search.Documents;
 using Azure.Search.Documents.Indexes;
 using Azure.Search.Documents.Indexes.Models;
@@ -19,9 +20,32 @@ public sealed class AzureSearchIndex : ISearchIndex
         _options = options.Value;
     }
 
+    // A full re-sync sends roughly three requests per chapter back to back, which a modest search
+    // tier answers with 503 rateLimitExceeded. The SDK retries transient failures and honours
+    // Retry-After, but its default budget of three attempts is spent long before a sustained throttle
+    // lets up, so the budget is widened here rather than pacing the caller.
+    private static readonly SearchClientOptions ThrottleTolerant = new()
+    {
+        Retry =
+        {
+            MaxRetries = 8,
+            Mode = RetryMode.Exponential,
+            Delay = TimeSpan.FromSeconds(2),
+            MaxDelay = TimeSpan.FromSeconds(30)
+        }
+    };
+
     private AzureKeyCredential Credential => new(_options.ApiKey);
-    private SearchIndexClient IndexClient => new(new Uri(_options.Endpoint), Credential);
-    private SearchClient Documents => new(new Uri(_options.Endpoint), _options.IndexName, Credential);
+
+    // Cached so a re-sync reuses one connection instead of standing up a client per request.
+    private SearchIndexClient? _indexClient;
+    private SearchClient? _documents;
+
+    private SearchIndexClient IndexClient =>
+        _indexClient ??= new SearchIndexClient(new Uri(_options.Endpoint), Credential, ThrottleTolerant);
+
+    private SearchClient Documents =>
+        _documents ??= new SearchClient(new Uri(_options.Endpoint), _options.IndexName, Credential, ThrottleTolerant);
 
     public async Task EnsureIndexAsync(CancellationToken ct = default)
     {
